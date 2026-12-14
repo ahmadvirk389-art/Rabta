@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ur-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>Rabta</title>
+<style>
+:root{color-scheme:light;--bg:#eef5f2;--card:#fff;--text:#12302b;--brand:#00695c;--mine:#ffd978;--mt:#33260a;--line:#cfe0da}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d1f1c;--card:#17302b;--text:#e6f2ee;--brand:#1f8a78;--mine:#e8b64a;--line:#28463f}}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;height:100dvh;display:flex;flex-direction:column}
+input,button{font:inherit;border-radius:14px;border:1px solid var(--line);padding:11px 14px;background:var(--card);color:var(--text);min-width:0}
+button{background:var(--brand);color:#fff;border:0;font-weight:600}
+.center{margin:auto;width:min(100% - 40px,360px);display:flex;flex-direction:column;gap:12px}
+.screen{flex:1;display:flex;flex-direction:column;min-height:0}
+h1{color:var(--brand);font-size:3rem}
+header{display:flex;gap:10px;align-items:center;padding:10px 14px;background:var(--brand);color:#fff}
+header b{flex:1;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;padding:10px}
+.row input{flex:1}
+.scroll{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.person{background:var(--card);color:var(--text);text-align:left;flex-shrink:0;border:1px solid var(--line)}
+.m{max-width:82%;align-self:flex-start;background:var(--card);padding:8px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--mine);color:var(--mt)}
+#err{text-align:center;font-weight:600;padding:6px 14px}
+</style>
+</head>
+<body>
+
+<form id="auth" class="center" hidden>
+  <h1>Rabta</h1>
+  <input id="name" placeholder="Aap ka naam" maxlength="40" hidden>
+  <input id="email" type="email" placeholder="Email" autocapitalize="off" required>
+  <input id="pass" type="password" placeholder="Password (kam az kam 6)" minlength="6" required>
+  <button id="go">Login</button>
+  <button id="mode" type="button">Naya account banayein</button>
+</form>
+
+<div id="verify" class="center" hidden>
+  <p>Email confirm karein. Link wali email Spam mein bhi dekhein.</p>
+  <button id="done">Confirm kar diya</button>
+  <button id="resend">Email bhejein</button>
+  <button class="out">Logout</button>
+</div>
+
+<div id="home" class="screen" hidden>
+  <header><b>Rabta</b><button class="out">Logout</button></header>
+  <form id="find" class="row">
+    <input id="other" type="email" placeholder="Dost ki email" autocapitalize="off" required>
+    <button>Chat</button>
+  </form>
+  <div id="chats" class="scroll"></div>
+</div>
+
+<div id="room" class="screen" hidden>
+  <header><button id="back">←</button><b id="who"></b></header>
+  <div id="list" class="scroll"></div>
+  <form id="send" class="row">
+    <input id="text" dir="auto" placeholder="Message likhein" maxlength="1000" autocomplete="off">
+    <button>Bhejein</button>
+  </form>
+</div>
+
+<p id="err" role="alert"></p>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, sendEmailVerification, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, collection, doc, getDoc, setDoc, addDoc, query, where, orderBy, limitToLast, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const app = initializeApp({
+  apiKey: "AIzaSyCZ7-Qfmc8Gti_9c3pTrIqLVkEpY5nU7gQ",
+  authDomain: "rabta-27911.firebaseapp.com",
+  projectId: "rabta-27911",
+  appId: "1:575666643984:web:bfc7b792aeba46461ed695"
+});
+const auth = getAuth(app), db = getFirestore(app);
+const $ = id => document.getElementById(id);
+let me, chatId, stopChats, stopMsgs, signup = false;
+const names = {};
+
+const show = id => {
+  ["auth","verify","home","room"].forEach(s => $(s).hidden = s !== id);
+  $("err").textContent = "";
+};
+const fail = e => $("err").textContent =
+  e.code === "auth/email-already-in-use" ? "Is email ka account pehle se hai. Login karein." :
+  e.code === "auth/invalid-credential" ? "Email ya password ghalat hai." :
+  e.code === "permission-denied" ? "Ijazat nahi. Rules Publish check karein." :
+  "Kaam nahi hua (" + (e.code || "error") + "). Dobara koshish karein.";
+
+$("mode").onclick = () => {
+  signup = !signup;
+  $("name").hidden = !signup;
+  $("name").required = signup;
+  $("go").textContent = signup ? "Account banayein" : "Login";
+  $("mode").textContent = signup ? "Pehle se account hai" : "Naya account banayein";
+};
+
+$("auth").onsubmit = async e => {
+  e.preventDefault();
+  const email = $("email").value.trim().toLowerCase(), pass = $("pass").value;
+  try {
+    if (!signup) return await signInWithEmailAndPassword(auth, email, pass);
+    const { user } = await createUserWithEmailAndPassword(auth, email, pass);
+    await updateProfile(user, { displayName: $("name").value.trim() });
+    await sendEmailVerification(user);
+  } catch (err) { fail(err); }
+};
+
+$("resend").onclick = () => sendEmailVerification(auth.currentUser)
+  .then(() => $("err").textContent = "Email bhej di.").catch(fail);
+$("done").onclick = async () => {
+  try {
+    await auth.currentUser.reload();
+    if (!auth.currentUser.emailVerified) return $("err").textContent = "Abhi confirm nahi hui.";
+    await auth.currentUser.getIdToken(true);
+    await enter();
+  } catch (err) { fail(err); }
+};
+document.querySelectorAll(".out").forEach(b => b.onclick = () => signOut(auth));
+
+const nameOf = async email => {
+  if (!names[email]) {
+    const s = await getDoc(doc(db, "users", email));
+    names[email] = s.exists() ? s.data().name : email;
+  }
+  return names[email];
+};
+
+async function enter() {
+  const u = auth.currentUser;
+  me = u.email;
+  await setDoc(doc(db, "users", me), { name: (u.displayName || me.split("@")[0]).slice(0, 40) });
+  show("home");
+  stopChats?.();
+  stopChats = onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me)), async snap => {
+    const sorted = snap.docs.map(d => d.data()).sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+    const buttons = await Promise.all(sorted.map(async c => {
+      const other = c.members.find(m => m !== me);
+      const b = document.createElement("button");
+      b.className = "person";
+      b.textContent = await nameOf(other) + " (" + other + ")";
+      b.onclick = () => open(other);
+      return b;
+    }));
+    $("chats").replaceChildren(...buttons);
+  }, fail);
+}
+
+async function open(other) {
+  const members = [me, other].sort();
+  chatId = members.join("|");
+  show("room");
+  $("list").replaceChildren();
+  $("who").textContent = await nameOf(other) + " (" + other + ")";
+  stopMsgs?.();
+  stopMsgs = onSnapshot(query(collection(db, "chats", chatId, "messages"), orderBy("createdAt"), limitToLast(100)), snap => {
+    $("list").replaceChildren(...snap.docs.map(d => {
+      const box = document.createElement("div");
+      box.className = d.data().email === me ? "m me" : "m";
+      box.dir = "auto";
+      box.textContent = d.data().text;
+      return box;
+    }));
+    $("list").scrollTop = $("list").scrollHeight;
+  }, fail);
+}
+
+$("find").onsubmit = async e => {
+  e.preventDefault();
+  const other = $("other").value.trim().toLowerCase();
+  if (other === me) return $("err").textContent = "Yeh aap ki apni email hai.";
+  try {
+    if (!(await getDoc(doc(db, "users", other))).exists())
+      return $("err").textContent = "Is email wala Rabta par nahi mila.";
+    const members = [me, other].sort();
+    await setDoc(doc(db, "chats", members.join("|")), { members }, { merge: true });
+    $("other").value = "";
+    await open(other);
+  } catch (err) { fail(err); }
+};
+
+$("back").onclick = () => { stopMsgs?.(); show("home"); };
+
+$("send").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("text").value.trim(), id = chatId;
+  if (!text) return;
+  $("text").value = "";
+  try {
+    await addDoc(collection(db, "chats", id, "messages"), { text, email: me, createdAt: serverTimestamp() });
+    await setDoc(doc(db, "chats", id), { updatedAt: serverTimestamp() }, { merge: true });
+  } catch (err) { $("text").value = text; fail(err); }
+};
+
+onAuthStateChanged(auth, async user => {
+  stopChats?.(); stopMsgs?.();
+  $("chats").replaceChildren();
+  $("list").replaceChildren();
+  if (!user) { $("pass").value = ""; return show("auth"); }
+  if (!user.emailVerified) return show("verify");
+  try { await enter(); } catch (err) { fail(err); }
+});
+</script>
+</body>
+</html>
